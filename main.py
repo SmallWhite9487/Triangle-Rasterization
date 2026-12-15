@@ -26,15 +26,14 @@ def print_Vscreen(Vscreen,mode=0):
     elif mode == 1:
         for row in Vscreen:
             print(" ".join("#" if pixel else "." for pixel in row))
-print_Vscreen(Vscreen, mode=1)
     
-points = []
-for i in range(len(Vscreen)):
-    for j in range(len(Vscreen[i])):
-        if Vscreen[i][j] == 1:
-            points.append([j, i])
-print("points", points)
-pointA, pointB, pointC = points[0], points[1], points[2]
+def get_points(Vscreen):
+    points = []
+    for i in range(len(Vscreen)):
+        for j in range(len(Vscreen[i])):
+            if Vscreen[i][j] == 1:
+                points.append([j, i])
+    return points
 
 def draw_line(PA, PB):
     T_point = PA.copy()
@@ -96,6 +95,11 @@ def fill_triangle(Vscreen):
         for x in range(x_start, x_end + 1):
             Vscreen[y][x] = 1
     
+points = get_points(Vscreen)
+pointA, pointB, pointC = points[0], points[1], points[2]
+
+print_Vscreen(Vscreen, mode=1)
+
 draw_line(pointA, pointB)
 draw_line(pointB, pointC)
 draw_line(pointC, pointA)
