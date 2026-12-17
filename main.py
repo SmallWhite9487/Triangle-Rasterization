@@ -26,14 +26,20 @@ def get_points(Vscreen):
                 points.append([j, i])
     return points
 
-def draw_line(PA, PB, screen):
+def mark_pixel(screen, x, y, on_pixel=None):
+    if not screen[y][x]:
+        screen[y][x] = 1
+        if on_pixel is not None:
+            on_pixel(x, y)
+
+def draw_line(PA, PB, screen, on_pixel=None):
     T_point = PA.copy()
     operation = []
 
     dx = PB[0] - PA[0]
     dy = PB[1] - PA[1]
 
-    screen[T_point[1]][T_point[0]] = 1
+    mark_pixel(screen, T_point[0], T_point[1], on_pixel)
 
     while T_point != PB:
         # try to get the direction to the PB
@@ -63,11 +69,11 @@ def draw_line(PA, PB, screen):
         # mark it
         T_point = best_point
         operation.append(best_direction)
-        screen[T_point[1]][T_point[0]] = 1
+        mark_pixel(screen, T_point[0], T_point[1], on_pixel)
 
     print("operation:", operation)
 
-def fill_triangle(Vscreen):
+def fill_triangle(Vscreen, on_pixel=None):
     LNF = [] #lines_needs_fill
     for y in range(len(Vscreen)):
         temp = []
@@ -84,19 +90,27 @@ def fill_triangle(Vscreen):
     for line in LNF:
         y, x_start, x_end = line
         for x in range(x_start, x_end + 1):
-            Vscreen[y][x] = 1
+            mark_pixel(Vscreen, x, y, on_pixel)
 
-def draw_triangle(points, screen):
+def draw_triangle(points, screen, on_pixel=None):
     triangle = [[0] * len(row) for row in screen]
-    draw_line(points[0], points[1], triangle)
-    draw_line(points[1], points[2], triangle)
-    draw_line(points[2], points[0], triangle)
-    fill_triangle(triangle)
+    for x, y in points:
+        mark_pixel(triangle, x, y, on_pixel)
+    draw_line(points[0], points[1], triangle, on_pixel)
+    draw_line(points[1], points[2], triangle, on_pixel)
+    draw_line(points[2], points[0], triangle, on_pixel)
+    fill_triangle(triangle, on_pixel)
 
     for y, row in enumerate(triangle):
         for x, pixel in enumerate(row):
             if pixel:
                 screen[y][x] = 1
+
+def triangle_pixel_steps(points, screen):
+    pixels = []
+    temporary_screen = [[0] * len(row) for row in screen]
+    draw_triangle(points, temporary_screen, lambda x, y: pixels.append((x, y)))
+    return pixels
 
 ##################################################################################################################
 ##################################################################################################################    
@@ -175,6 +189,8 @@ class TriangleRasterizationUI:
         self.row_job = None
         self.playback_job = None
         self.playing = False
+        self.drawing_job = None
+        self.drawing = False
         self.grid_ready_callback = None
         self.preview_gif = None
         self.preview_image = None
@@ -201,6 +217,7 @@ class TriangleRasterizationUI:
         if self.playback_job is not None:
             UI.after_cancel(self.playback_job)
             self.playback_job = None
+        self.cancel_drawing()
         self.grid_ready_callback = None
         self.playing = False
         self.operation_counter.clear()
@@ -235,6 +252,7 @@ class TriangleRasterizationUI:
         self.refresh_time = tk.StringVar(value="10")
         self.script_path = tk.StringVar()
         self.frame_duration = tk.StringVar(value="100")
+        self.step_delay = tk.StringVar(value="0")
 
         controls = tk.Frame(UI)
         controls.pack(side='right', pady=10, padx=10)
@@ -254,10 +272,54 @@ class TriangleRasterizationUI:
         tk.Button(controls, text="瀏覽其他腳本", command=self.select_script).grid(row=12, column=0, padx=4)
         tk.Label(controls, text="每幀時長(ms)").grid(row=13, column=0)
         tk.Entry(controls, textvariable=self.frame_duration, width=6).grid(row=14, column=0, padx=4)
-        tk.Button(controls, text="開始播放", command=self.auto_draw).grid(row=15, column=0, padx=4)
+        tk.Label(controls, text="繪製步驟延遲(ms)").grid(row=15, column=0)
+        tk.Entry(controls, textvariable=self.step_delay, width=6).grid(row=16, column=0, padx=4)
+        tk.Button(controls, text="開始播放", command=self.auto_draw).grid(row=17, column=0, padx=4)
         self.preview_label = tk.Label(controls, text="沒有 GIF 預覽")
-        self.preview_label.grid(row=16, column=0, padx=4, pady=5)
+        self.preview_label.grid(row=18, column=0, padx=4, pady=5)
         self.update_script_list()
+
+    def get_step_delay(self):
+        try:
+            delay = int(self.step_delay.get())
+            if not 0 <= delay <= 2147483647:
+                raise ValueError
+        except ValueError as error:
+            raise ValueError("繪製步驟延遲必須是非負整數毫秒數。") from error
+        return delay
+
+    def cancel_drawing(self):
+        if self.drawing_job is not None:
+            UI.after_cancel(self.drawing_job)
+            self.drawing_job = None
+        self.drawing = False
+
+    def animate_pixels(self, pixels, delay, on_complete):
+        pixels = iter(pixels)
+        self.drawing = True
+
+        def draw_next():
+            self.drawing_job = None
+            try:
+                x, y = next(pixels)
+            except StopIteration:
+                self.drawing = False
+                on_complete()
+                return
+            Vscreen[y][x] = 1
+            if self.playing:
+                index = f"{y + 1}.{x * 2}"
+                PIXEL.configure(state="normal")
+                PIXEL.delete(index, f"{index}+2c")
+                PIXEL.insert(index, "██")
+                PIXEL.configure(state="disabled")
+            else:
+                cells = PIXEL.grid_slaves(row=y, column=x)
+                if cells:
+                    cells[0].winfo_children()[0].configure(bg="black")
+            self.drawing_job = UI.after(delay, draw_next)
+
+        draw_next()
 
     def update_script_list(self):
         try:
@@ -288,6 +350,7 @@ class TriangleRasterizationUI:
             delay = int(self.frame_duration.get())
             if not 0 <= delay <= 2147483647:
                 raise ValueError("每幀時長必須是非負整數毫秒數。")
+            step_delay = self.get_step_delay()
             path = self.script_path.get().strip()
             if not path:
                 raise ValueError("請先選擇腳本。")
@@ -323,10 +386,34 @@ class TriangleRasterizationUI:
         if self.playback_job is not None:
             UI.after_cancel(self.playback_job)
             self.playback_job = None
+        self.cancel_drawing()
         self.grid_ready_callback = None
+        if self.row_job is not None:
+            UI.after_cancel(self.row_job)
+            self.row_job = None
         self.operation_counter.clear()
         self.playing = True
         self.preview_gif = preview
+
+        global PIXEL
+        PIXEL.destroy()
+        PIXEL = tk.Text(
+            UI, width=len(Vscreen[0]) * 2, height=len(Vscreen),
+            font=("Consolas", 12), background="white", foreground="black",
+            wrap="none", borderwidth=0, highlightthickness=0,
+            state="disabled", takefocus=False,
+        )
+        PIXEL.pack(side='left', padx=20, pady=10)
+
+        def finish_playback():
+            global PIXEL
+            self.playback_job = None
+            self.playing = False
+            if self.preview_gif is not None:
+                self.preview_gif.close()
+                self.preview_gif = None
+            PIXEL.destroy()
+            self.init_pixel()
 
         def show_frame(index):
             self.playback_job = None
@@ -338,32 +425,53 @@ class TriangleRasterizationUI:
                     self.preview_image = ImageTk.PhotoImage(image, master=UI)
                     self.preview_label.configure(image=self.preview_image, text="")
                 except (OSError, EOFError) as error:
-                    self.playing = False
                     self.clear_preview()
+                    finish_playback()
                     messagebox.showerror("GIF 預覽錯誤", str(error), parent=UI)
                     return
             for row in Vscreen:
                 row[:] = [0] * len(row)
-            for triangle in frames[index]:
-                draw_triangle(triangle, Vscreen)
-            self.refresh()
-            if index + 1 < len(frames):
-                self.playback_job = UI.after(delay, lambda: show_frame(index + 1))
-            else:
-                self.playing = False
-                if self.preview_gif is not None:
-                    self.preview_gif.close()
-                    self.preview_gif = None
+            def next_frame():
+                if index + 1 < len(frames):
+                    self.playback_job = UI.after(delay, lambda: show_frame(index + 1))
+                else:
+                    self.playback_job = UI.after(delay, finish_playback)
 
-        if self.row_job is None:
-            show_frame(0)
-        else:
-            self.grid_ready_callback = lambda: show_frame(0)
+            if step_delay:
+                PIXEL.configure(state="normal")
+                PIXEL.delete("1.0", "end")
+                PIXEL.insert("1.0", "\n".join("  " * len(row) for row in Vscreen))
+                PIXEL.configure(state="disabled")
+                pixels = (
+                    pixel for triangle in frames[index]
+                    for pixel in triangle_pixel_steps(triangle, Vscreen)
+                )
+                self.animate_pixels(pixels, step_delay, next_frame)
+            else:
+                for triangle in frames[index]:
+                    draw_triangle(triangle, Vscreen)
+                image_text = "\n".join(
+                    "".join("██" if pixel else "  " for pixel in row)
+                    for row in Vscreen
+                )
+                PIXEL.configure(state="normal")
+                PIXEL.delete("1.0", "end")
+                PIXEL.insert("1.0", image_text)
+                PIXEL.configure(state="disabled")
+                next_frame()
+
+        show_frame(0)
 
     def init_pixel(self):
         def on_pixel_click(y, x):
-            if self.playing:
+            if self.playing or self.drawing:
                 return
+            if len(self.operation_counter) == 2:
+                try:
+                    step_delay = self.get_step_delay()
+                except ValueError as error:
+                    messagebox.showerror("輸入錯誤", str(error), parent=UI)
+                    return
             print(f"Pixel clicked at ({y}, {x})")
             Vscreen[y][x] = 1 - Vscreen[y][x]
             cell = PIXEL.grid_slaves(row=y, column=x)[0]
@@ -378,10 +486,13 @@ class TriangleRasterizationUI:
             self.operation_counter.append([x, y])
             print(self.operation_counter)
             if len(self.operation_counter) >= 3:
-                draw_triangle(self.operation_counter, Vscreen)
+                points = self.operation_counter.copy()
                 self.operation_counter.clear()
-                
-                self.refresh()
+                if step_delay:
+                    self.animate_pixels(triangle_pixel_steps(points, Vscreen), step_delay, lambda: None)
+                else:
+                    draw_triangle(points, Vscreen)
+                    self.refresh()
                 
         def create_row(y):
             self.row_job = None
